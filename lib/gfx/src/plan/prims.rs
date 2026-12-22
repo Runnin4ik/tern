@@ -529,13 +529,80 @@ impl Canvas {
 		Some((clipped_local, (sx, sy, tx, ty)))
 	}
 
-	fn single_rounded_clip(
+	/// Walks a chain of square-only clips, intersecting all pixel-aligned ones
+	/// into `aligned_clipped` and allowing at most one non-pixel-aligned square
+	/// clip that does not contain `aligned_clipped`.
+	pub(super) fn square_clips_bounds(
 		&self,
 		surf: &Surf,
 		mut clip: u32,
 		bounds: Rect,
-	) -> Option<(u32, Rect)> {
-		let mut rounded = NONE;
+	) -> Option<(Rect, Option<Rect>)> {
+		let mut clipped = bounds;
+		let mut frac: Option<Rect> = None;
+		while clip != NONE {
+			let at = clip as usize;
+			let record = self.bufs.data[at + 3];
+			if record[0] > 0.5
+				|| self.bufs.data[at + 1] != [0.0; 4]
+				|| self.bufs.data[at + 2] != [0.0; 4]
+			{
+				return None;
+			}
+			let cr = Rect::from(self.bufs.data[at]);
+			if !cr.contains_rect(&clipped) {
+				if surf.near_pixel_aligned(cr) {
+					clipped = clipped.intersect(&cr);
+				} else if frac.is_none() {
+					frac = Some(cr);
+				} else {
+					return None;
+				}
+			}
+			let parent = record[1].to_bits();
+			if parent >= clip {
+				break;
+			}
+			clip = parent;
+		}
+		if let Some(fr) = frac {
+			clipped = clipped.intersect(&fr.outset(1.0 / surf.scale));
+		}
+		(!clipped.is_empty()).then_some((clipped, frac))
+	}
+
+	fn axis_aligned_square_trim_frac(
+		&self,
+		surf: &Surf,
+		c: &Comp,
+	) -> Option<(Rect, Option<Rect>, (f32, f32, f32, f32))> {
+		if self.bufs.globals[surf.globals as usize / SLOT as usize].edge != 1.0 {
+			return None;
+		}
+		let (sx, sy, tx, ty) = axis_aligned(&c.m).filter(|&(sx, sy, ..)| sx > 0.0 && sy > 0.0)?;
+		let bounds = project_bounds(&c.m, &c.quad)?;
+		let (clipped_parent, frac) =
+			self.square_clips_bounds(surf, c.params[2].to_bits(), bounds)?;
+		let clipped_local = Rect::new(
+			(clipped_parent.x - tx) / sx,
+			(clipped_parent.y - ty) / sy,
+			clipped_parent.w / sx,
+			clipped_parent.h / sy,
+		);
+		if clipped_local.is_empty() {
+			return None;
+		}
+		Some((clipped_local, frac, (sx, sy, tx, ty)))
+	}
+
+	fn rounded_clips_upto_two(
+		&self,
+		surf: &Surf,
+		mut clip: u32,
+		bounds: Rect,
+	) -> Option<(u32, u32, Rect)> {
+		let mut first = NONE;
+		let mut second = NONE;
 		let mut clipped = bounds;
 		while clip != NONE {
 			let at = clip as usize;
@@ -548,16 +615,26 @@ impl Canvas {
 			let cr = Rect::from(self.bufs.data[at]);
 			if is_square {
 				if !cr.contains_rect(&clipped) {
-					if !surf.near_pixel_aligned(cr) {
+					if surf.near_pixel_aligned(cr) {
+						clipped = clipped.intersect(&cr);
+					} else if first == NONE {
+						first = clip;
+						clipped = clipped.intersect(&cr.outset(1.0 / surf.scale));
+					} else if second == NONE {
+						second = clip;
+						clipped = clipped.intersect(&cr.outset(1.0 / surf.scale));
+					} else {
 						return None;
 					}
-					clipped = clipped.intersect(&cr);
 				}
 			} else {
-				if rounded != NONE {
+				if first == NONE {
+					first = clip;
+				} else if second == NONE {
+					second = clip;
+				} else {
 					return None;
 				}
-				rounded = clip;
 				clipped = clipped.intersect(&cr.outset(1.0 / surf.scale));
 			}
 			let parent = record[1].to_bits();
@@ -566,7 +643,7 @@ impl Canvas {
 			}
 			clip = parent;
 		}
-		(rounded != NONE && !clipped.is_empty()).then_some((rounded, clipped))
+		(first != NONE && !clipped.is_empty()).then_some((first, second, clipped))
 	}
 
 	fn mask_has_hard_stop(&self, base: u32, n: u32) -> bool {
@@ -719,10 +796,21 @@ impl Canvas {
 					&& comp.sr0 == [0.0; 4]
 					&& comp.sr1 == [0.0; 4]
 					&& comp.shape.contains_rect(&comp.src)))
-			&& let Some((clipped_local, _)) = self.axis_aligned_square_trim(surf, &comp)
+			&& let Some((clipped_local, frac, (sx, sy, tx, ty))) =
+				self.axis_aligned_square_trim_frac(surf, &comp)
 		{
 			comp.quad = clipped_local;
 			comp.params[2] = row_bits(NONE);
+			if let Some(fr) = frac {
+				let hx = fr.w * 0.5 / sx;
+				let hy = fr.h * 0.5 / sy;
+				let cx = (fr.x - tx) / sx + hx;
+				let cy = (fr.y - ty) / sy + hy;
+				comp.sr0 = [cx, cy, hx, hy];
+				comp.sr1[0] = 1.0;
+			} else {
+				comp.sr1[0] = 0.0;
+			}
 			Pipe::CompEdgeBlit
 		} else if pipe == Pipe::Comp(BlendMode::Normal)
 			&& comp.params[1] == 0.0
@@ -741,8 +829,8 @@ impl Canvas {
 			&& let Some((sx, sy, tx, ty)) =
 				axis_aligned(&comp.m).filter(|&(sx, sy, ..)| sx > 0.0 && sy > 0.0)
 			&& let Some(bounds) = project_bounds(&comp.m, &comp.quad)
-			&& let Some((rounded, clipped_parent)) =
-				self.single_rounded_clip(surf, comp.params[2].to_bits(), bounds)
+			&& let Some((rounded1, rounded2, clipped_parent)) =
+				self.rounded_clips_upto_two(surf, comp.params[2].to_bits(), bounds)
 		{
 			let clipped_local = Rect::new(
 				(clipped_parent.x - tx) / sx,
@@ -751,7 +839,8 @@ impl Canvas {
 				clipped_parent.h / sy,
 			);
 			comp.quad = clipped_local;
-			comp.params[2] = row_bits(rounded);
+			comp.params[2] = row_bits(rounded1);
+			comp.sr1[0] = row_bits(rounded2);
 			Pipe::CompRRect
 		} else {
 			let pipe = self.comp_pipe(surf, pipe, &comp);
@@ -870,21 +959,37 @@ impl Canvas {
 			&& surf.single_sample
 			&& transform.translation.is_finite()
 		{
+			let rule = if stroke.is_some() {
+				FillRule::NonZero
+			} else {
+				coverage.0
+			};
 			let key = crate::path::path_atlas_key(
 				path,
-				if stroke.is_some() {
-					FillRule::NonZero
-				} else {
-					coverage.0
-				},
+				rule,
 				stroke,
 				transform.matrix2,
 				surf.scale,
 			);
-			match sh.atlas.lookup_path(key) {
+			let (lookup, mask_scale) = match sh.atlas.lookup_path(key) {
+				crate::atlas::PathLookup::Absent
+					if (surf.scale - surf.glyph_scale).abs() > 1e-4 && surf.glyph_scale > 0.0 =>
+				{
+					let key_dev = crate::path::path_atlas_key(
+						path,
+						rule,
+						stroke,
+						transform.matrix2,
+						surf.glyph_scale,
+					);
+					(sh.atlas.lookup_path(key_dev), surf.glyph_scale)
+				},
+				other => (other, surf.scale),
+			};
+			match lookup {
 				crate::atlas::PathLookup::Empty => return,
 				crate::atlas::PathLookup::Placed(slot) => {
-					let inv_scale = 1.0 / surf.scale;
+					let inv_scale = 1.0 / mask_scale;
 					let quad = Rect::new(
 						transform.translation.x + (slot.ox as f32 - 0.5) * inv_scale,
 						transform.translation.y + (slot.oy as f32 - 0.5) * inv_scale,

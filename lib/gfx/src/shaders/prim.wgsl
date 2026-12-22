@@ -881,9 +881,22 @@ fn fs_shadow_sharp(in: ShadowSharpOut) -> @location(0) vec4f {
 		}
 	}
 	let inset = in.flags.z > 0.5;
-	let box_cov = rrect_cov(in.p, in.box_rect, in.box_r0, in.box_r1, in.flags.y);
-	if (inset && box_cov <= 0.0) || (!inset && box_cov >= 1.0) {
-		return vec4f(0.0);
+	var box_cov = 0.0;
+	if inset {
+		box_cov = rrect_cov(in.p, in.box_rect, in.box_r0, in.box_r1, in.flags.y);
+		if box_cov <= 0.0 {
+			return vec4f(0.0);
+		}
+	} else {
+		let pad = 1.0 / max(g.scale * g.edge, 1e-6);
+		if in.p.x > in.box_rect.x - pad && in.p.x < in.box_rect.x + in.box_rect.z + pad
+			&& in.p.y > in.box_rect.y - pad && in.p.y < in.box_rect.y + in.box_rect.w + pad
+		{
+			box_cov = rrect_cov(in.p, in.box_rect, in.box_r0, in.box_r1, in.flags.y);
+			if box_cov >= 1.0 {
+				return vec4f(0.0);
+			}
+		}
 	}
 	var shape = 0.0;
 	if in.rect.z > 0.0 && in.rect.w > 0.0 {
@@ -969,6 +982,10 @@ fn blurred_rrect_simple(p: vec2f, rect: vec4f, r0: vec4f, r1: vec4f, e: f32, inv
 	if rect.z <= 0.0 || rect.w <= 0.0 {
 		return 0.0;
 	}
+	let x_far = max(rect.x - p.x, p.x - (rect.x + rect.z));
+	if x_far > 3.5 * sigma {
+		return 0.0;
+	}
 	let top = rect.y;
 	let bottom = rect.y + rect.w;
 	let lo = max(top, p.y - 3.0 * sigma);
@@ -995,7 +1012,8 @@ fn blurred_rrect_simple(p: vec2f, rect: vec4f, r0: vec4f, r1: vec4f, e: f32, inv
 	if lo >= top + band_top && hi <= bottom - band_bottom {
 		return clamp((phi_fast(hi - p.y, inv_s) - phi_fast(lo - p.y, inv_s)) * (phi_left - phi_right), 0.0, 1.0);
 	}
-	let steps = 8u;
+	let max_band = max(band_top, band_bottom);
+	let steps = select(4u, 6u, max_band > 1.5 * sigma);
 	let dy = (hi - lo) / f32(steps);
 	let n_top = u32(clamp(ceil((top + band_top - lo) / dy - 0.5), 0.0, f32(steps)));
 	let n_bot = u32(clamp(floor((bottom - band_bottom - lo) / dy - 0.5) + 1.0, 0.0, f32(steps)));
@@ -1021,9 +1039,15 @@ fn fs_shadow_simple(in: ShadowSimpleOut) -> @location(0) vec4f {
 			discard;
 		}
 	}
-	let box_cov = rrect_cov(in.p, in.box_rect, in.box_r0, in.box_r1, in.params.w);
-	if box_cov >= 1.0 {
-		return vec4f(0.0);
+	let pad = 1.0 / max(g.scale * g.edge, 1e-6);
+	var box_cov = 0.0;
+	if in.p.x > in.box_rect.x - pad && in.p.x < in.box_rect.x + in.box_rect.z + pad
+		&& in.p.y > in.box_rect.y - pad && in.p.y < in.box_rect.y + in.box_rect.w + pad
+	{
+		box_cov = rrect_cov(in.p, in.box_rect, in.box_r0, in.box_r1, in.params.w);
+		if box_cov >= 1.0 {
+			return vec4f(0.0);
+		}
 	}
 	let sigma = in.params.x;
 	var shape: f32;

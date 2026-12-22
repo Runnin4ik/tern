@@ -642,6 +642,8 @@ pub struct FrameState {
 	/// This plan's copy of what a moved window still holds
 	/// ([`Canvas::ensure_frame`]), encoded before its passes.
 	shift:                   Option<Shift>,
+	/// Whether the retained persistent frame's pixels are known opaque.
+	pub(crate) frame_opaque: bool,
 }
 
 /// Damage tracking of the persistent frame: tile hashes, scratch and this
@@ -949,13 +951,13 @@ impl Shared {
 /// after its last use (or after a cache, atlas or frame gave it back)
 /// before moving to the [`Recycler`]; also how long an unused multisampled
 /// shadow is kept.
-const POOL_FRAMES: u64 = 30;
+const POOL_FRAMES: u64 = 120;
 /// Idle frames before releasing a canvas's idle frame streams (~2.5s at
 /// 120Hz).
 const STREAM_IDLE_FRAMES: u64 = 300;
 /// Most texel bytes of free targets the [`Recycler`] keeps (the oldest
 /// arrivals are dropped beyond it).
-const RECYCLE_BYTES: u64 = 64 << 20;
+const RECYCLE_BYTES: u64 = 128 << 20;
 /// Frames a target stays in the [`Recycler`] at most.
 const RECYCLE_FRAMES: u64 = 300;
 
@@ -1074,6 +1076,7 @@ impl Canvas {
 				drawable:     None,
 				frame_at:     [0; 2],
 				shift:        None,
+				frame_opaque: false,
 			},
 			damage:   DamageState {
 				tiles:          Vec::new(),
@@ -1338,6 +1341,7 @@ impl Canvas {
 			self.targets.retired.extend(self.frame.frame_target.take());
 			self.forget(Tex::Frame);
 			self.damage.full_redraw |= prev != key;
+			self.frame.frame_opaque = false;
 			return;
 		}
 		let at = window.map_or_default(|v| v.at);
@@ -1378,6 +1382,7 @@ impl Canvas {
 		});
 		if kept.is_none() {
 			self.damage.full_redraw = true;
+			self.frame.frame_opaque = false;
 			if fit {
 				return;
 			}
@@ -1395,6 +1400,7 @@ impl Canvas {
 			// A multisampled shadow still holds the old window's pixels.
 			self.forget(Tex::Frame);
 		}
+		self.frame.frame_opaque = false;
 		self
 			.targets
 			.retired
