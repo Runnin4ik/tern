@@ -407,21 +407,33 @@ impl Canvas {
 		if !bare && !self.lone_rrect(comp) {
 			return None;
 		}
-		let (rounded, trimmed) = self.trim_to_clips(surf, clip, bounds)?;
-		// The pipeline evaluates one rounded rect.
-		if !bare && rounded != NONE {
+		let (rounded, rounded2, frac, trimmed) = self.trim_to_clips_ext(surf, clip, bounds, bare)?;
+		// The pipeline evaluates one rounded shape/clip when not bare.
+		if !bare && (rounded != NONE || rounded2 != NONE || frac.is_some()) {
 			return None;
 		}
 		if trimmed != bounds {
 			comp.quad =
 				Rect::new((trimmed.x - tx) / sx, (trimmed.y - ty) / sy, trimmed.w / sx, trimmed.h / sy);
 		}
-		comp.params[2] = row_bits(rounded);
-		Some(if bare && rounded == NONE {
-			Pipe::CompEdgeBlit
+		if bare && rounded == NONE && rounded2 == NONE {
+			if let Some(fr) = frac {
+				let hx = fr.w * 0.5 / sx;
+				let hy = fr.h * 0.5 / sy;
+				let cx = (fr.x - tx) / sx + hx;
+				let cy = (fr.y - ty) / sy + hy;
+				comp.sr0 = [cx, cy, hx, hy];
+				comp.sr1[0] = 1.0;
+			} else {
+				comp.sr1[0] = 0.0;
+			}
+			comp.params[2] = row_bits(NONE);
+			Some(Pipe::CompEdgeBlit)
 		} else {
-			Pipe::CompRRect
-		})
+			comp.params[2] = row_bits(rounded);
+			comp.sr1[0] = row_bits(rounded2);
+			Some(Pipe::CompRRect)
+		}
 	}
 
 	/// Whether [`Pipe::CompBackdrop`] and its punch draw the backdrop
@@ -546,8 +558,23 @@ impl Canvas {
 	/// the chain's one rounded clip, if any (`NONE`). `None` when a square
 	/// clip's edge partly covers pixels, a second clip is rounded, the chain
 	/// holds other shapes, or nothing is left.
-	fn trim_to_clips(&self, surf: &Surf, mut clip: u32, bounds: Rect) -> Option<(u32, Rect)> {
-		let mut rounded = NONE;
+	fn trim_to_clips(&self, surf: &Surf, clip: u32, bounds: Rect) -> Option<(u32, Rect)> {
+		let (r1, r2, frac, trimmed) = self.trim_to_clips_ext(surf, clip, bounds, false)?;
+		(r2 == NONE && frac.is_none()).then_some((r1, trimmed))
+	}
+
+	/// Extended clip trimmer allowing up to 2 rounded/fractional-square clips
+	/// (when `allow_extra` is true) or 1 fractional square clip.
+	fn trim_to_clips_ext(
+		&self,
+		surf: &Surf,
+		mut clip: u32,
+		bounds: Rect,
+		allow_extra: bool,
+	) -> Option<(u32, u32, Option<Rect>, Rect)> {
+		let mut first = NONE;
+		let mut second = NONE;
+		let mut frac: Option<Rect> = None;
 		let mut trimmed = bounds;
 		let aligned = surf.near_pixel_aligned(bounds);
 		while clip != NONE {
@@ -562,12 +589,29 @@ impl Canvas {
 				} else {
 					// Its ramp must miss every pixel center drawn.
 					let reach = if aligned { 0.0 } else { self.clip_pad(surf) };
-					if !rect.outset(-reach).contains_rect(&trimmed) {
+					if rect.outset(-reach).contains_rect(&trimmed) {
+						// Completely inside the flat interior of this square clip.
+					} else if allow_extra && frac.is_none() && first == NONE {
+						frac = Some(rect);
+					} else if allow_extra && second == NONE {
+						if first == NONE {
+							first = clip;
+						} else {
+							second = clip;
+						}
+					} else {
 						return None;
 					}
 				}
-			} else if rounded == NONE {
-				rounded = clip;
+			} else if first == NONE && frac.is_none() {
+				first = clip;
+			} else if allow_extra && second == NONE {
+				if first == NONE {
+					// Move existing fractional clip into rounded slot is not needed here;
+					// fall back when mixing fractional square + rounded clip.
+					return None;
+				}
+				second = clip;
 			} else {
 				return None;
 			}
@@ -577,7 +621,7 @@ impl Canvas {
 			}
 			clip = parent;
 		}
-		(!trimmed.is_empty()).then_some((rounded, trimmed))
+		(!trimmed.is_empty()).then_some((first, second, frac, trimmed))
 	}
 
 	/// Whether `c`'s mask steps: two neighboring stops share an offset, or it
@@ -872,21 +916,37 @@ impl Canvas {
 			&& surf.single_sample
 			&& transform.translation.is_finite()
 		{
+			let rule = if stroke.is_some() {
+				FillRule::NonZero
+			} else {
+				coverage.0
+			};
 			let key = crate::path::path_atlas_key(
 				path,
-				if stroke.is_some() {
-					FillRule::NonZero
-				} else {
-					coverage.0
-				},
+				rule,
 				stroke,
 				transform.matrix2,
 				surf.scale,
 			);
-			match sh.atlas.lookup_path(key) {
+			let (lookup, mask_scale) = match sh.atlas.lookup_path(key) {
+				crate::atlas::PathLookup::Absent
+					if (surf.scale - surf.glyph_scale).abs() > 1e-4 && surf.glyph_scale > 0.0 =>
+				{
+					let key_dev = crate::path::path_atlas_key(
+						path,
+						rule,
+						stroke,
+						transform.matrix2,
+						surf.glyph_scale,
+					);
+					(sh.atlas.lookup_path(key_dev), surf.glyph_scale)
+				},
+				other => (other, surf.scale),
+			};
+			match lookup {
 				crate::atlas::PathLookup::Empty => return,
 				crate::atlas::PathLookup::Placed(slot) => {
-					let inv_scale = 1.0 / surf.scale;
+					let inv_scale = 1.0 / mask_scale;
 					let quad = Rect::new(
 						transform.translation.x + (slot.ox as f32 - 0.5) * inv_scale,
 						transform.translation.y + (slot.oy as f32 - 0.5) * inv_scale,

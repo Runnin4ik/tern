@@ -884,9 +884,22 @@ fn fs_shadow_sharp(in: ShadowSharpOut) -> @location(0) vec4f {
 		}
 	}
 	let inset = in.flags.z > 0.5;
-	let box_cov = rrect_cov(in.p, in.box_rect, in.box_r0, in.box_r1, in.flags.y);
-	if (inset && box_cov <= 0.0) || (!inset && box_cov >= 1.0) {
-		return vec4f(0.0);
+	var box_cov = 0.0;
+	if inset {
+		box_cov = rrect_cov(in.p, in.box_rect, in.box_r0, in.box_r1, in.flags.y);
+		if box_cov <= 0.0 {
+			return vec4f(0.0);
+		}
+	} else {
+		let pad = 1.0 / max(g.scale * g.edge, 1e-6);
+		if in.p.x > in.box_rect.x - pad && in.p.x < in.box_rect.x + in.box_rect.z + pad
+			&& in.p.y > in.box_rect.y - pad && in.p.y < in.box_rect.y + in.box_rect.w + pad
+		{
+			box_cov = rrect_cov(in.p, in.box_rect, in.box_r0, in.box_r1, in.flags.y);
+			if box_cov >= 1.0 {
+				return vec4f(0.0);
+			}
+		}
 	}
 	var shape = 0.0;
 	if in.rect.z > 0.0 && in.rect.w > 0.0 {
@@ -938,9 +951,15 @@ fn fs_shadow_simple(in: ShadowSimpleOut) -> @location(0) vec4f {
 			discard;
 		}
 	}
-	let box_cov = rrect_cov(in.p, in.box_rect, in.box_r0, in.box_r1, in.params.z);
-	if box_cov >= 1.0 {
-		return vec4f(0.0);
+	let pad = 1.0 / max(g.scale * g.edge, 1e-6);
+	var box_cov = 0.0;
+	if in.p.x > in.box_rect.x - pad && in.p.x < in.box_rect.x + in.box_rect.z + pad
+		&& in.p.y > in.box_rect.y - pad && in.p.y < in.box_rect.y + in.box_rect.w + pad
+	{
+		box_cov = rrect_cov(in.p, in.box_rect, in.box_r0, in.box_r1, in.params.z);
+		if box_cov >= 1.0 {
+			return vec4f(0.0);
+		}
 	}
 	let shape = blurred_rrect(in.p, in.rect, in.r0, in.r1, in.params.y, in.params.x);
 	return in.color * (shape * (1.0 - box_cov) * clip);
