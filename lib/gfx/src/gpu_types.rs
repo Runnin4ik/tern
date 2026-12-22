@@ -35,6 +35,8 @@ pub mod kind {
 	/// component-alpha text draws (`Pipe::TextLcd`).
 	#[cfg(windows)]
 	pub const GLYPH_LCD: u32 = 11;
+	/// Solid or painted smooth path sampled from the mono glyph atlas.
+	pub const PATH_ATLAS: u32 = 12;
 
 	/// The bits of [`Prim::kind`](super::Prim::kind) naming the kind. The
 	/// bits above carry the corner exponent of the prim's `rect`/`r0`/`r1`

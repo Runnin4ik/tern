@@ -657,7 +657,7 @@ impl Canvas {
 			} else if pipe == Pipe::Shadow {
 				if p.p0[0] * surf.scale < 0.1 {
 					Pipe::ShadowSharp
-				} else if p.clip == NONE && p.p0[1] <= 0.5 {
+				} else if p.p0[1] <= 0.5 {
 					Pipe::ShadowSimple
 				} else {
 					pipe
@@ -866,6 +866,76 @@ impl Canvas {
 		let (paint, color) = self.push_paint(sh, surf, paint, Vec2::ZERO, surf.scale);
 		if paint == NONE && color.0[3] <= 0.0 {
 			return;
+		}
+		if self.compact
+			&& coverage.1 == Edges::Smooth
+			&& surf.single_sample
+			&& transform.translation.is_finite()
+		{
+			let key = crate::path::path_atlas_key(
+				path,
+				if stroke.is_some() {
+					FillRule::NonZero
+				} else {
+					coverage.0
+				},
+				stroke,
+				transform.matrix2,
+				surf.scale,
+			);
+			match sh.atlas.lookup_path(key) {
+				crate::atlas::PathLookup::Empty => return,
+				crate::atlas::PathLookup::Placed(slot) => {
+					let inv_scale = 1.0 / surf.scale;
+					let quad = Rect::new(
+						transform.translation.x + (slot.ox as f32 - 0.5) * inv_scale,
+						transform.translation.y + (slot.oy as f32 - 0.5) * inv_scale,
+						(slot.w - 1) as f32 * inv_scale,
+						(slot.h - 1) as f32 * inv_scale,
+					);
+					if !quad.intersects(&surf.visible()) {
+						return;
+					}
+					let inv_edge = 1.0 / sh.atlas.mono_edge() as f32;
+					let uv = [
+						(slot.x as f32 + 0.5) * inv_edge,
+						(slot.y as f32 + 0.5) * inv_edge,
+						(slot.w - 1) as f32 * inv_edge,
+						(slot.h - 1) as f32 * inv_edge,
+					];
+					let (kept, _) = kept_clips(&surf.clips, &Span::of(&quad));
+					let pathless = clips_pathless(&surf.clips, kept);
+					if paint == NONE && pathless {
+						let mut p = prim(kind::PATH);
+						p.quad = quad;
+						p.color = if surf.alpha < 1.0 {
+							faded(color, surf.alpha)
+						} else {
+							color
+						};
+						p.clip = clip_index(&surf.clips, kept);
+						p.p0 = [slot.page as f32, 0.0, 0.0, 0.0];
+						p.p1 = uv;
+						surf.touch(quad);
+						let idx = self.bufs.prim_count as u32;
+						self.bufs.push_instance(p);
+						surf.add_draw(Pipe::PathAtlas, Tex::Dummy, idx..idx + 1, quad);
+						return;
+					}
+					let inverse = transform.inverse();
+					let mut p = prim(kind::PATH_ATLAS);
+					p.quad = quad;
+					p.paint = paint;
+					p.color = color;
+					p.r0 = uv;
+					p.r1 = [slot.page as f32, 0.0, 0.0, 0.0];
+					p.p0 = inverse.matrix2.to_cols_array();
+					p.p1 = [inverse.translation.x, inverse.translation.y, 0.0, 0.0];
+					self.push_prim(surf, p, Tex::Dummy);
+					return;
+				},
+				crate::atlas::PathLookup::Absent => {},
+			}
 		}
 		let Some((bounds, base)) = self.push_path(surf, path, coverage, stroke, transform) else {
 			return;
