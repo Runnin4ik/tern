@@ -71,13 +71,18 @@ fn filter_main(q: vec2i, pos: vec4f) -> vec4f {
 			}
 		}
 	}
-	let sharp = filter_unpremul(glass_sharp(at));
 	let wide = filter_unpremul(glass_wide(at));
 	let k = fp.v[0].x;
+	let c = fp.v[0].y;
 	let alpha = fp.v[0].z;
-	let detail = sharp.rgb - wide.rgb;
-	let backdrop = wide.rgb + k * detail + fp.v[0].y * abs(detail);
-	let a = mix(wide.a, sharp.a, k);
+	var backdrop = wide.rgb;
+	var a = wide.a;
+	if k != 0.0 || c != 0.0 {
+		let sharp = filter_unpremul(glass_sharp(at));
+		let detail = sharp.rgb - wide.rgb;
+		backdrop = wide.rgb + k * detail + c * abs(detail);
+		a = mix(wide.a, sharp.a, k);
+	}
 	let y = dot(backdrop, GLASS_LUMA);
 	let chroma = y + (fp.v[1].w + fp.v[2].x * y) * (backdrop - y);
 	// The tint lies over the processed backdrop, then the dark mid-tones lift.
