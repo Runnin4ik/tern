@@ -55,19 +55,23 @@ fn filter_main(q: vec2i, pos: vec4f) -> vec4f {
 	if local.z <= 1e-6 {
 		return glass_sharp(device);
 	}
-	let shape = shape_sample(fp.row, local.xy);
-	let depth = max(-shape.z, 0.0);
+	let inside_flat = all(local.xy >= fp.v[7].xy) && all(local.xy <= fp.v[7].zw);
+	var depth = 1e6;
 	var normal = vec2f(0.0);
 	var at = device;
-	let band = fp.v[2].y;
-	if depth < max(band, 16.0) {
-		normal = shape_unit(shape.xy);
-		if depth < band {
-			let u = depth / band;
-			let shift = (glass_depth(u) - u) * band * fp.v[2].w;
-			let moved = spatial_device(local.xy - normal * shift);
-			if moved.z > 1e-6 {
-				at = moved.xy;
+	if !inside_flat {
+		let shape = shape_sample(fp.row, local.xy);
+		depth = max(-shape.z, 0.0);
+		let band = fp.v[2].y;
+		if depth < max(band, 16.0) {
+			normal = shape_unit(shape.xy);
+			if depth < band {
+				let u = depth / band;
+				let shift = (glass_depth(u) - u) * band * fp.v[2].w;
+				let moved = spatial_device(local.xy - normal * shift);
+				if moved.z > 1e-6 {
+					at = moved.xy;
+				}
 			}
 		}
 	}

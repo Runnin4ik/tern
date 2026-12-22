@@ -25,7 +25,7 @@ const PAGE: u32 = 2048;
 /// hold a whole page (16 MiB of RGBA).
 const FIRST_ROWS: u32 = 256;
 /// Pages in the A8 atlas.
-const MONO_PAGES: u32 = 4;
+const MONO_PAGES: u32 = 8;
 /// Pages in the RGBA atlas: on Windows it also holds `ClearType` text
 /// (`GlyphFormat::Lcd`), four bytes a texel.
 const COLOR_PAGES: u32 = if cfg!(windows) { 4 } else { 2 };
