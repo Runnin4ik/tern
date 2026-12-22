@@ -111,7 +111,7 @@ use web_time::Instant;
 #[cfg(windows)]
 use crate::damage::mix;
 use crate::{
-	Gpu, Rect, RenderOptions,
+	Gpu, Rect, RenderOptions, Edges, FillRule,
 	atlas::{Atlas, GlyphPass, PageSet},
 	gpu::{self, Bind, BufferUses, Load, PassDesc, TextureCopy, TextureDesc, Uses},
 	gpu_types::{Comp, FParams, Globals, Prim, fmode},
@@ -780,6 +780,9 @@ pub struct LayerCaches {
 	pub(crate) path_tiles:       crate::path::TileCache,
 	/// Two-row headers for the path placements prepared in the shared store.
 	pub(crate) path_memo:        crate::path::PathMemo,
+	/// Last recording whose solid smooth paths were prepared into the mono atlas:
+	/// `(scene_stamp, scale_bits, atlas_epoch, pages)`.
+	path_atlas_prepared:         Option<(u64, u32, u64, PageSet)>,
 	pub(crate) cache:            HashMap<u64, CacheEntry>,
 	/// Cached backdrop-filter results by input key.
 	pub(crate) backdrops:        HashMap<u64, BackdropEntry>,
@@ -1125,6 +1128,7 @@ impl Canvas {
 			caches:   LayerCaches {
 				path_tiles:       crate::path::TileCache::default(),
 				path_memo:        crate::path::PathMemo::default(),
+				path_atlas_prepared: None,
 				cache:            HashMap::default(),
 				backdrops:        HashMap::default(),
 				backdrop_atlases: HashMap::default(),
@@ -1170,6 +1174,53 @@ impl Canvas {
 			scene,
 			scale,
 		);
+		if !self.compact {
+			return;
+		}
+		let stamp = scene.stamp();
+		let scale_bits = scale.to_bits();
+		let start_epoch = sh.atlas.epoch();
+		if let Some((s, sc, ep, pages)) = self.caches.path_atlas_prepared
+			&& s == stamp
+			&& sc == scale_bits
+			&& ep == start_epoch
+		{
+			sh.atlas.touch(pages, sh.frame);
+			return;
+		}
+		let frame = sh.frame;
+		let mut pages: Option<PageSet> = Some(0);
+		for (owner, cmd) in scene.path_commands() {
+			let (path, rule, stroke, transform) = match cmd {
+				Cmd::FillPath { path, rule, edges: Edges::Smooth, .. } => {
+					let (path, transform) = owner.data.path(*path);
+					(path, *rule, None, *transform)
+				},
+				Cmd::StrokePath { path, stroke, edges: Edges::Smooth, .. } => {
+					let (path, transform) = owner.data.path(*path);
+					(path, FillRule::NonZero, Some(owner.data.stroke(*stroke)), *transform)
+				},
+				_ => continue,
+			};
+			let key = crate::path::path_atlas_key(path, rule, stroke, transform.matrix2, scale);
+			match sh.atlas.get_path(
+				gpu,
+				key,
+				|max| {
+					crate::path::rasterize_path_mask(path, rule, stroke, transform.matrix2, scale, max)
+				},
+				frame,
+			) {
+				crate::atlas::PathLookup::Placed(slot) => {
+					pages = pages.zip(slot.page_set()).map(|(a, b)| a | b);
+				},
+				crate::atlas::PathLookup::Empty | crate::atlas::PathLookup::Absent => {},
+			}
+		}
+		self.caches.path_atlas_prepared =
+			(sh.atlas.epoch() == start_epoch).then_some(pages).flatten().map(|p| {
+				(stamp, scale_bits, start_epoch, p)
+			});
 	}
 
 	/// Places the glyphs of `recording` in serial atlas order. When the same

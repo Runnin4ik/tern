@@ -291,9 +291,10 @@ fn vs_comp_backdrop(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u
 	let d = (h.xy - g.origin * h.w) * g.scale;
 	var o: CompBackdropOut;
 	o.pos = vec4f(d.x / g.size.x * 2.0 - h.w, h.w - d.y / g.size.y * 2.0, 0.0, h.w);
-	o.uv = (d - c.src.xy) * (c.extra.xy / c.src.zw);
+	let inv_w = 1.0 / h.w;
+	o.uv = (d * inv_w - c.src.xy) * (c.extra.xy / c.src.zw);
 	o.local = lp;
-	let inv_px = max(min(abs(c.m[0].x), abs(c.m[1].y)) * g.scale, 1e-6);
+	let inv_px = max(min(abs(c.m[0].x), abs(c.m[1].y)) * inv_w * g.scale, 1e-6);
 	if c.shape.z < 0.0 {
 		let sidx = bitcast<u32>(c.sr0.x);
 		o.shape = data[sidx + 1u];
@@ -349,7 +350,8 @@ fn vs_comp_edge_blit(@builtin(vertex_index) v: u32, @builtin(instance_index) i: 
 	o.local = lp;
 	let half = c.src.zw * 0.5;
 	o.src_ch = vec4f(c.src.xy + half, half);
-	o.inv_px_op = vec3f(abs(c.m[0].x) * g.scale, abs(c.m[1].y) * g.scale, c.params.x);
+	let inv_w = 1.0 / h.w;
+	o.inv_px_op = vec3f(abs(c.m[0].x) * inv_w * g.scale, abs(c.m[1].y) * inv_w * g.scale, c.params.x);
 	return o;
 }
 
@@ -386,17 +388,18 @@ fn vs_comp_rrect(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32)
 	o.local = lp;
 	let half = c.src.zw * 0.5;
 	o.src_ch = vec4f(c.src.xy + half, half);
-	o.src_scale = vec2f(abs(c.m[0].x) * g.scale, abs(c.m[1].y) * g.scale);
+	let inv_w = 1.0 / h.w;
+	o.src_scale = vec2f(abs(c.m[0].x) * inv_w * g.scale, abs(c.m[1].y) * inv_w * g.scale);
 	let clip = bitcast<u32>(c.params.z);
 	if clip != NONE {
-		o.clip_p = h.xy;
+		o.clip_p = h.xy * inv_w;
 		o.shape = data[clip];
 		o.sr0 = data[clip + 1u];
 		o.sr1 = data[clip + 2u];
 		o.params = vec4f(c.params.x, data[clip + 3u].w, g.scale, 0.0);
 	} else {
 		o.clip_p = lp;
-		let inv_px = max(min(abs(c.m[0].x), abs(c.m[1].y)) * g.scale, 1e-6);
+		let inv_px = max(min(abs(c.m[0].x), abs(c.m[1].y)) * inv_w * g.scale, 1e-6);
 		if c.shape.z < 0.0 {
 			let sidx = bitcast<u32>(c.sr0.x);
 			o.shape = data[sidx + 1u];

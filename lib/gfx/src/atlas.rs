@@ -14,6 +14,7 @@ use stencil_math::Rect;
 use crate::{
 	Filter, Gpu, Layer, Renderer,
 	gpu::{self, Format, TextureCopy, TextureDesc, TextureWrite, Uses},
+	path::{PathAtlasKey, PathRaster},
 	scene::{GlyphFormat, GlyphImage, GlyphKey, GlyphScene, GlyphSource, Scene},
 };
 
@@ -335,6 +336,36 @@ const WHITE: [[f32; 5]; 4] =
 		0.0, 0.0, 0.0, 1.0, 0.0,
 	]];
 
+/// Where a rasterized monochrome path lives in the A8 atlas, plus its device-px
+/// origin relative to the path transform's translation.
+#[derive(Copy, Clone, Debug)]
+pub struct PathSlot {
+	pub page: u32,
+	pub x:    u32,
+	pub y:    u32,
+	pub w:    u32,
+	pub h:    u32,
+	pub ox:   i32,
+	pub oy:   i32,
+}
+
+impl PathSlot {
+	pub const fn page_set(&self) -> Option<PageSet> {
+		if self.page >= SET_PAGES {
+			return None;
+		}
+		Some(1 << self.page)
+	}
+}
+
+/// A path atlas key as the frame's prepass left it ([`Atlas::lookup_path`]).
+#[derive(Copy, Clone, Debug)]
+pub enum PathLookup {
+	Placed(PathSlot),
+	Empty,
+	Absent,
+}
+
 /// Glyph cache over the A8 and RGBA atlases, filled lazily from a
 /// [`GlyphSource`].
 #[derive(Debug)]
@@ -342,6 +373,7 @@ pub struct Atlas {
 	mono:       Sheet,
 	color:      Sheet,
 	glyphs:     HashMap<u64, Option<GlyphSlot>>,
+	paths:      HashMap<PathAtlasKey, Option<PathSlot>>,
 	/// Keys of the glyphs whose CPU rasters are pending in [`Self::batch`],
 	/// each its index there. Slots and uploads happen only when `get` visits
 	/// them.
@@ -408,6 +440,7 @@ impl Atlas {
 			mono:                     sheet(Format::R8, geo.mono_pages),
 			color:                    sheet(Format::Rgba8, geo.color_pages),
 			glyphs:                   HashMap::default(),
+			paths:                    HashMap::default(),
 			batch_keys:               HashMap::default(),
 			batch:                    Vec::new(),
 			epoch:                    0,
@@ -441,6 +474,7 @@ impl Atlas {
 	pub fn clear(&mut self) {
 		tracing::debug!(glyphs = self.glyphs.len(), "clearing the glyph atlas");
 		self.glyphs.clear();
+		self.paths.clear();
 		#[cfg(windows)]
 		self.subpixel.clear();
 		self.epoch += 1;
@@ -486,6 +520,9 @@ impl Atlas {
 				self
 					.glyphs
 					.retain(|_, slot| slot.is_none_or(|slot| slot.format.rgba() != rgba));
+				if !rgba {
+					self.paths.clear();
+				}
 				#[cfg(windows)]
 				self.subpixel.clear();
 				self.epoch += 1;
@@ -514,6 +551,75 @@ impl Atlas {
 	/// The A8 array (binding 4).
 	pub const fn mono(&self) -> &gpu::Texture {
 		&self.mono.texture
+	}
+
+	/// Side length in texels of each A8 atlas page.
+	pub(crate) const fn mono_edge(&self) -> u32 {
+		self.mono.edge
+	}
+
+	/// What [`Self::get_path`] did with `key`, read-only during planning.
+	pub(crate) fn lookup_path(&self, key: PathAtlasKey) -> PathLookup {
+		match self.paths.get(&key) {
+			Some(Some(slot)) => PathLookup::Placed(*slot),
+			Some(None) => PathLookup::Empty,
+			None => PathLookup::Absent,
+		}
+	}
+
+	/// Looks up or rasterizes a small monochrome path into the A8 atlas.
+	/// Returns [`PathLookup::Absent`] when the path should fall back to GPU path coverage.
+	pub fn get_path(
+		&mut self,
+		gpu: &Gpu,
+		key: PathAtlasKey,
+		rasterize: impl FnOnce(u32) -> PathRaster,
+		frame: u64,
+	) -> PathLookup {
+		if let Some(entry) = self.paths.get(&key) {
+			if let Some(slot) = entry {
+				self.mono.pages[slot.page as usize].last_used = frame;
+				return PathLookup::Placed(*slot);
+			}
+			return PathLookup::Empty;
+		}
+		let max_dim = self.mono.edge.saturating_sub(3).min(128);
+		let r = match rasterize(max_dim) {
+			PathRaster::Skip => return PathLookup::Absent,
+			PathRaster::Empty => {
+				self.paths.insert(key, None);
+				return PathLookup::Empty;
+			},
+			PathRaster::Raster(r) => r,
+		};
+		if r.w == 0 || r.h == 0 || r.w >= self.mono.edge || r.h >= self.mono.edge {
+			return PathLookup::Absent;
+		}
+		let layers = self.mono.pages.len();
+		let placed = self.mono.alloc(gpu, r.w, r.h, frame);
+		if self.mono.pages.len() != layers {
+			self.textures += 1;
+		}
+		let Some((page, x, y, evicted)) = placed else {
+			// Fall back to GPU path coverage without perturbing glyph overflow backoff.
+			return PathLookup::Absent;
+		};
+		gpu.device.write_texture(
+			&self.mono.texture,
+			&TextureWrite { at: [x, y], size: [r.w, r.h], layer: page, mip: 0, stride: r.w },
+			&r.data,
+		);
+		if let Some(p) = evicted {
+			tracing::debug!(page = p, rgba = false, "evicting a glyph atlas page");
+			self
+				.glyphs
+				.retain(|_, s| s.is_none_or(|s| s.format.rgba() || s.page != p));
+			self.paths.retain(|_, s| s.is_none_or(|s| s.page != p));
+			self.epoch += 1;
+		}
+		let slot = PathSlot { page, x, y, w: r.w, h: r.h, ox: r.ox, oy: r.oy };
+		self.paths.insert(key, Some(slot));
+		PathLookup::Placed(slot)
 	}
 
 	/// The RGBA array (binding 5).
@@ -707,6 +813,9 @@ impl Atlas {
 			self
 				.glyphs
 				.retain(|_, s| s.is_none_or(|s| s.format.rgba() != rgba || s.page != p));
+			if !rgba {
+				self.paths.retain(|_, s| s.is_none_or(|s| s.page != p));
+			}
 			self.epoch += 1;
 		}
 		let slot = GlyphSlot { page, x, y, w, h, left, top, format };
