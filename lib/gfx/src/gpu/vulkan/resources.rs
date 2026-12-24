@@ -36,7 +36,10 @@ use crate::gpu::{
 	types::{Bind, BufferDesc, LayoutDesc, PipelineDesc, Source},
 };
 
-/// Qualcomm's PCI vendor id: its compiler mislinks labeled varyings.
+/// Qualcomm's PCI vendor id: its compiler mislinks labeled varyings, and
+/// like [`APPLE`] its Vulkan driver can report wrong storage-buffer lengths
+/// (`OpArrayLength`) after a pipeline whose fragment stage reads no storage
+/// buffer.
 const QUALCOMM: u32 = 0x5143;
 
 /// Apple's PCI vendor id, which MoltenVK reports (under the Android emulator
@@ -1422,7 +1425,8 @@ fn compile_module(
 /// The options SPIR-V is written with for `core`'s device, wgpu's on
 /// Vulkan: out-of-range indices read the last element (`Restrict`), loops
 /// are bounded, the y flip is the viewport's. Indices into buffers are
-/// unchecked on MoltenVK, whose lengths ([`APPLE`]) would move valid ones.
+/// unchecked on MoltenVK and Qualcomm Adreno, whose lengths ([`APPLE`],
+/// [`QUALCOMM`]) would move valid ones.
 fn spv_options(core: &Core) -> spv::Options<'static> {
 	let mut flags = spv::WriterFlags::FORCE_POINT_SIZE;
 	if core.vendor != QUALCOMM {
@@ -1441,7 +1445,7 @@ fn spv_options(core: &Core) -> spv::Options<'static> {
 		flags,
 		bounds_check_policies: BoundsCheckPolicies {
 			index:         BoundsCheckPolicy::Restrict,
-			buffer:        if core.vendor == APPLE {
+			buffer:        if matches!(core.vendor, APPLE | QUALCOMM) {
 				BoundsCheckPolicy::Unchecked
 			} else {
 				BoundsCheckPolicy::Restrict
