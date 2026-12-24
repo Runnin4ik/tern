@@ -33,13 +33,13 @@ fn variable_blur(device: vec2f) -> vec4f {
 		axis_length = length(projected_axis.xy - device);
 	}
 	let sigma = fp.v[4].x * amount * axis_length;
-	if sigma <= 1e-4 || axis_length <= 1e-6 {
+	if sigma <= 0.3 || axis_length <= 1e-6 {
 		return original;
 	}
 	// Each pixel gets its own Gaussian support and weights. This is a
 	// separable spatially-varying approximation, never a fixed-blur crossfade.
-	let spacing = select(1.0, max(1.0, sigma * 0.45), sigma > 4.0);
-	let radius = select(min(i32(ceil(3.0 * sigma)), 12), min(i32(ceil(2.8 * sigma / spacing)), 7), sigma > 4.0);
+	let spacing = select(1.0, max(1.0, sigma * 0.55), sigma > 4.0);
+	let radius = select(min(i32(ceil(2.6 * sigma)), 11), min(i32(ceil(2.4 * sigma / spacing)), 5), sigma > 4.0);
 	let step = axis * (spacing / axis_length);
 	let reach = axis * (spacing * f32(radius));
 	let interior = aligned && all(device - reach >= vec2f(0.5))

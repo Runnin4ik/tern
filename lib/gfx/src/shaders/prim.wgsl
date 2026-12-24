@@ -306,9 +306,9 @@ fn blurred_rrect(p: vec2f, rect: vec4f, r0: vec4f, r1: vec4f, e: f32, sigma: f32
 	// adds nothing). The steps between share the straight sides'
 	// horizontal term: one combined step from row n_top to n_bot, whose
 	// weight is the CDF difference over their span, replaces them.
-	// With exact per-step CDF weights, keeping dy <= 0.85 * sigma stays well
+	// With exact per-step CDF weights, keeping dy <= 1.15 * sigma stays well
 	// below 1/255 while cutting quadrature iterations for wide blurs.
-	let steps = clamp(u32(ceil((hi - lo) / max(sigma * 0.85, 1.0))), 5u, 16u);
+	let steps = clamp(u32(ceil((hi - lo) / max(sigma * 1.15, 1.0))), 4u, 16u);
 	let dy = (hi - lo) / f32(steps);
 	let n_top = u32(clamp(ceil((top + band_top - lo) / dy - 0.5), 0.0, f32(steps)));
 	let n_bot = u32(clamp(floor((bottom - band_bottom - lo) / dy - 0.5) + 1.0, 0.0, f32(steps)));

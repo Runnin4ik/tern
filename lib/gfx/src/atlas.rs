@@ -444,7 +444,7 @@ pub struct Atlas {
 	mono:       Sheet,
 	color:      Sheet,
 	glyphs:     HashMap<u64, Option<GlyphSlot>>,
-	paths:      HashMap<PathAtlasKey, Option<PathSlot>>,
+	paths:      HashMap<PathAtlasKey, PathLookup>,
 	/// Keys of the glyphs whose CPU rasters are pending in [`Self::batch`],
 	/// each its index there. Slots and uploads happen only when `get` visits
 	/// them.
@@ -626,11 +626,7 @@ impl Atlas {
 
 	/// What [`Self::get_path`] did with `key`, read-only during planning.
 	pub(crate) fn lookup_path(&self, key: PathAtlasKey) -> PathLookup {
-		match self.paths.get(&key) {
-			Some(Some(slot)) => PathLookup::Placed(*slot),
-			Some(None) => PathLookup::Empty,
-			None => PathLookup::Absent,
-		}
+		self.paths.get(&key).copied().unwrap_or(PathLookup::Absent)
 	}
 
 	/// Looks up or rasterizes a small monochrome path into the A8 atlas.
@@ -642,23 +638,26 @@ impl Atlas {
 		rasterize: impl FnOnce(u32) -> PathRaster,
 		frame: u64,
 	) -> PathLookup {
-		if let Some(entry) = self.paths.get(&key) {
-			if let Some(slot) = entry {
+		if let Some(&entry) = self.paths.get(&key) {
+			if let PathLookup::Placed(slot) = entry {
 				self.mono.pages[slot.page as usize].last_used = frame;
-				return PathLookup::Placed(*slot);
 			}
-			return PathLookup::Empty;
+			return entry;
 		}
 		let max_dim = self.mono.edge.saturating_sub(3).min(128);
 		let r = match rasterize(max_dim) {
-			PathRaster::Skip => return PathLookup::Absent,
+			PathRaster::Skip => {
+				self.paths.insert(key, PathLookup::Absent);
+				return PathLookup::Absent;
+			},
 			PathRaster::Empty => {
-				self.paths.insert(key, None);
+				self.paths.insert(key, PathLookup::Empty);
 				return PathLookup::Empty;
 			},
 			PathRaster::Raster(r) => r,
 		};
 		if r.w == 0 || r.h == 0 || r.w >= self.mono.edge || r.h >= self.mono.edge {
+			self.paths.insert(key, PathLookup::Absent);
 			return PathLookup::Absent;
 		}
 		let layers = self.mono.pages.len();
@@ -680,11 +679,11 @@ impl Atlas {
 			self
 				.glyphs
 				.retain(|_, s| s.is_none_or(|s| s.format.rgba() || s.page != p));
-			self.paths.retain(|_, s| s.is_none_or(|s| s.page != p));
+			self.paths.retain(|_, e| !matches!(e, PathLookup::Placed(s) if s.page == p));
 			self.epoch += 1;
 		}
 		let slot = PathSlot { page, x, y, w: r.w, h: r.h, ox: r.ox, oy: r.oy };
-		self.paths.insert(key, Some(slot));
+		self.paths.insert(key, PathLookup::Placed(slot));
 		PathLookup::Placed(slot)
 	}
 
@@ -900,7 +899,7 @@ impl Atlas {
 				.glyphs
 				.retain(|_, s| s.is_none_or(|s| s.format.rgba() != rgba || s.page != p));
 			if !rgba {
-				self.paths.retain(|_, s| s.is_none_or(|s| s.page != p));
+				self.paths.retain(|_, e| !matches!(e, PathLookup::Placed(s) if s.page == p));
 			}
 			self.epoch += 1;
 		}
