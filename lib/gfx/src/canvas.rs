@@ -631,9 +631,6 @@ pub struct FrameState {
 	pub(crate) frame_target: Option<Target>,
 	/// Extent, scale and clear color of the last plan, for damage tracking.
 	frame_key:               [u32; 4],
-	/// Device density of the current plan (what [`Canvas::prepare_paths`]
-	/// rasterized at when no fragment scale overrides it).
-	pub(crate) device_scale: f32,
 	/// Size class of the frame target; available to planning before it is
 	/// allocated.
 	pub(crate) frame_dims:   [u32; 2],
@@ -646,8 +643,6 @@ pub struct FrameState {
 	/// This plan's copy of what a moved window still holds
 	/// ([`Canvas::ensure_frame`]), encoded before its passes.
 	shift:                   Option<Shift>,
-	/// Whether the retained persistent frame's pixels are known opaque.
-	pub(crate) frame_opaque: bool,
 }
 
 /// Damage tracking of the persistent frame: tile hashes, scratch and this
@@ -799,6 +794,9 @@ pub struct LayerCaches {
 	/// Last recording whose solid smooth paths were prepared into the mono atlas:
 	/// `(scene_stamp, scale_bits, atlas_epoch, pages)`.
 	pub(crate) path_atlas_prepared: Option<(u64, u32, u64, PageSet)>,
+	/// Last scale passed to [`Canvas::prepare_paths`] (kept even if page
+	/// eviction cleared `path_atlas_prepared`).
+	pub(crate) last_path_scale:  f32,
 	pub(crate) cache:            HashMap<u64, CacheEntry>,
 	/// Cached backdrop-filter results by input key.
 	pub(crate) backdrops:        HashMap<u64, BackdropEntry>,
@@ -980,13 +978,13 @@ impl Shared {
 /// after its last use (or after a cache, atlas or frame gave it back)
 /// before moving to the [`Recycler`]; also how long an unused multisampled
 /// shadow is kept.
-const POOL_FRAMES: u64 = 120;
+const POOL_FRAMES: u64 = 30;
 /// Idle frames before releasing a canvas's idle frame streams (~2.5s at
 /// 120Hz).
 const STREAM_IDLE_FRAMES: u64 = 300;
 /// Most texel bytes of free targets the [`Recycler`] keeps (the oldest
 /// arrivals are dropped beyond it).
-const RECYCLE_BYTES: u64 = 128 << 20;
+const RECYCLE_BYTES: u64 = 64 << 20;
 /// Frames a target stays in the [`Recycler`] at most.
 const RECYCLE_FRAMES: u64 = 300;
 
@@ -1101,12 +1099,10 @@ impl Canvas {
 			frame:    FrameState {
 				frame_target: None,
 				frame_key:    [0; 4],
-				device_scale: 1.0,
 				frame_dims:   [0; 2],
 				drawable:     None,
 				frame_at:     [0; 2],
 				shift:        None,
-				frame_opaque: false,
 			},
 			damage:   DamageState {
 				tiles:          Vec::new(),
@@ -1162,6 +1158,7 @@ impl Canvas {
 				path_tiles:       crate::path::TileCache::default(),
 				path_memo:        crate::path::PathMemo::default(),
 				path_atlas_prepared: None,
+				last_path_scale:  0.0,
 				cache:            HashMap::default(),
 				backdrops:        HashMap::default(),
 				backdrop_atlases: HashMap::default(),
@@ -1210,6 +1207,7 @@ impl Canvas {
 		if !self.compact {
 			return;
 		}
+		self.caches.last_path_scale = scale;
 		let stamp = scene.stamp();
 		let scale_bits = scale.to_bits();
 		let start_epoch = sh.atlas.epoch();
@@ -1371,7 +1369,6 @@ impl Canvas {
 			self.targets.retired.extend(self.frame.frame_target.take());
 			self.forget(Tex::Frame);
 			self.damage.full_redraw |= prev != key;
-			self.frame.frame_opaque = false;
 			return;
 		}
 		let at = window.map_or_default(|v| v.at);
@@ -1412,7 +1409,6 @@ impl Canvas {
 		});
 		if kept.is_none() {
 			self.damage.full_redraw = true;
-			self.frame.frame_opaque = false;
 			if fit {
 				return;
 			}
@@ -1430,7 +1426,6 @@ impl Canvas {
 			// A multisampled shadow still holds the old window's pixels.
 			self.forget(Tex::Frame);
 		}
-		self.frame.frame_opaque = false;
 		self
 			.targets
 			.retired

@@ -55,12 +55,16 @@ impl Canvas {
 					row: self.push_shape(&interior, Vec2::ZERO),
 					radius,
 					short: bounds.w.min(bounds.h),
-					inner: [1e9, 1e9, -1e9, -1e9],
+					inner: [1.0, 1.0, -1.0, -1.0],
 				}
 			},
 			None => {
 				let r = radii.clamped(&shape);
 				let radius = corner(&shape, &radii);
+				// `16.0` mirrors the rim-bead cutoff in `glass.wgsl`. For a circular
+				// corner of radius `R`, a point inset by `d` along both axes is at
+				// distance `(sqrt(2) - 1) * R + sqrt(2) * (d - R)` -> safe inset
+				// `(1 - 1/sqrt(2)) * R + reach / sqrt(2) ≈ 0.293 * R + 0.708 * reach`.
 				let reach = Glass::band(radius).max(16.0);
 				let max_r = [r.tl, r.tr, r.br, r.bl]
 					.into_iter()
@@ -70,7 +74,7 @@ impl Canvas {
 				let inner = if shape.w > 2.0 * inset && shape.h > 2.0 * inset {
 					[shape.x + inset, shape.y + inset, shape.right() - inset, shape.bottom() - inset]
 				} else {
-					[1e9, 1e9, -1e9, -1e9]
+					[1.0, 1.0, -1.0, -1.0]
 				};
 				GlassShape {
 					row:    self.push_rrect_shape(shape, r),

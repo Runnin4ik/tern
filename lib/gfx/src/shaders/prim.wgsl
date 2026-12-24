@@ -985,9 +985,9 @@ fn vs_path_atlas(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32)
 	var o: PathAtlasOut;
 	o.pos = vec4f(to_ndc(p), 0.0, 1.0);
 	o.p = p;
-	o.uv = pr.p1.xy + corner * pr.p1.zw;
+	o.uv = pr.r0.xy + corner * pr.r0.zw;
 	o.color = pr.color;
-	o.layer = i32(pr.p0.x);
+	o.layer = i32(pr.r1.x);
 	o.clip = pr.clip;
 	return o;
 }

@@ -20,7 +20,6 @@ impl Canvas {
 		mut view: View,
 	) {
 		let View { px: [w, h], scale, device: device_scale, clear, clip, window, drawable } = view;
-		self.frame.device_scale = device_scale;
 		let key = view_key(&view);
 		self.replay.reset();
 		self.leaves.begin(me.is_some() && drawable.is_none());
@@ -627,11 +626,7 @@ impl Canvas {
 			phase: Vec2::ZERO,
 			through: false,
 			blended: false,
-			opaque_pixels: if target == Tex::Frame && self.partial(target).is_some() {
-				self.frame.frame_opaque && clear.0[3] >= 1.0
-			} else {
-				clear.0[3] >= 1.0
-			},
+			opaque_pixels: clear.0[3] >= 1.0,
 			batch: None,
 			missing: false,
 			alpha: 1.0,
@@ -649,11 +644,7 @@ impl Canvas {
 				.get(surf.depth)
 				.copied()
 				.unwrap_or(true);
-		let opaque_pixels = surf.opaque_pixels;
 		let Surf { target, extent, globals, clear, mut segs, .. } = surf;
-		if target == Tex::Frame {
-			self.frame.frame_opaque = opaque_pixels;
-		}
 		if hoist {
 			let mut draws = Vec::new();
 			for seg in segs {

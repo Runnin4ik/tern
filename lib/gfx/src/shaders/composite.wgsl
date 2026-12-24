@@ -387,11 +387,7 @@ fn vs_comp_edge_blit(@builtin(vertex_index) v: u32, @builtin(instance_index) i: 
 	let half = c.src.zw * 0.5;
 	o.src_ch = vec4f(c.src.xy + half, half);
 	o.inv_px_op = vec3f(upright_scale(c, inv_w), c.params.x);
-	if c.sr1.x > 0.5 {
-		o.clip_ch = c.sr0;
-	} else {
-		o.clip_ch = vec4f(0.0, 0.0, 1e9, 1e9);
-	}
+	o.clip_ch = c.mask;
 	return o;
 }
 
@@ -399,7 +395,7 @@ fn vs_comp_edge_blit(@builtin(vertex_index) v: u32, @builtin(instance_index) i: 
 fn fs_comp_edge_blit(in: CompEdgeBlitOut) -> @location(0) vec4f {
 	let d = (abs(in.local - in.src_ch.xy) - in.src_ch.zw) * in.inv_px_op.xy;
 	var cov = edge_cov(length(max(d, vec2f(0.0))) + min(max(d.x, d.y), 0.0));
-	if in.clip_ch.z < 1e8 {
+	if in.clip_ch.z >= 0.0 {
 		let cd = (abs(in.local - in.clip_ch.xy) - in.clip_ch.zw) * in.inv_px_op.xy;
 		cov *= edge_cov(length(max(cd, vec2f(0.0))) + min(max(cd.x, cd.y), 0.0));
 	}
@@ -441,21 +437,21 @@ fn vs_comp_rrect(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32)
 		o.shape = data[clip];
 		o.sr0 = data[clip + 1u];
 		o.sr1 = data[clip + 2u];
-		let clip2 = bitcast<u32>(c.sr1.x);
+		let clip2 = bitcast<u32>(c.mask.x);
 		if clip2 != NONE {
 			o.shape2 = data[clip2];
 			o.sr0_2 = data[clip2 + 1u];
 			o.sr1_2 = data[clip2 + 2u];
 			o.params = vec4f(c.params.x, data[clip + 3u].w, g.scale, data[clip2 + 3u].w);
 		} else {
-			o.shape2 = vec4f(0.0);
+			o.shape2 = vec4f(0.0, 0.0, -1.0, -1.0);
 			o.sr0_2 = vec4f(0.0);
 			o.sr1_2 = vec4f(0.0);
 			o.params = vec4f(c.params.x, data[clip + 3u].w, g.scale, 2.0);
 		}
 	} else {
 		o.local_clip = vec4f(lp, lp);
-		o.shape2 = vec4f(0.0);
+		o.shape2 = vec4f(0.0, 0.0, -1.0, -1.0);
 		o.sr0_2 = vec4f(0.0);
 		o.sr1_2 = vec4f(0.0);
 		let inv_px = min(o.src_scale.x, o.src_scale.y);
@@ -485,7 +481,7 @@ fn fs_comp_rrect(in: CompRRectOut) -> @location(0) vec4f {
 		in.params.w < 0.0,
 	);
 	var r_cov = edge_cov(r_sd * in.params.z);
-	if in.shape2.z > 0.0 {
+	if in.shape2.z >= 0.0 {
 		r_cov *= edge_cov(rrect_sd(in.local_clip.zw, in.shape2, in.sr0_2, in.sr1_2, in.params.w) * in.params.z);
 	}
 	return textureSampleLevel(tex, lin, in.uv, 0.0) * (in.params.x * src_cov * r_cov);

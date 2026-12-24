@@ -331,6 +331,7 @@ impl Canvas {
 			match kind {
 				kind::RRECT if paint == NONE => Pipe::Rect,
 				kind::SHADOW => Pipe::Shadow,
+				kind::PATH_ATLAS if paint == NONE && self.compact => Pipe::PathAtlas,
 				_ => Pipe::PrimPathless,
 			}
 		} else {
@@ -417,22 +418,21 @@ impl Canvas {
 				Rect::new((trimmed.x - tx) / sx, (trimmed.y - ty) / sy, trimmed.w / sx, trimmed.h / sy);
 		}
 		if bare && rounded == NONE && rounded2 == NONE {
-			if let Some(fr) = frac {
+			comp.mask = if let Some(fr) = frac {
 				let hx = fr.w * 0.5 / sx;
 				let hy = fr.h * 0.5 / sy;
 				let cx = (fr.x - tx) / sx + hx;
 				let cy = (fr.y - ty) / sy + hy;
-				comp.sr0 = [cx, cy, hx, hy];
-				comp.sr1[0] = 1.0;
+				[cx, cy, hx, hy]
 			} else {
-				comp.sr1[0] = 0.0;
-			}
+				[0.0, 0.0, -1.0, -1.0]
+			};
 			comp.params[2] = row_bits(NONE);
 			Some(Pipe::CompEdgeBlit)
 		} else {
 			comp.params[2] = row_bits(rounded);
 			if rounded != NONE {
-				comp.sr1[0] = row_bits(rounded2);
+				comp.mask[0] = row_bits(rounded2);
 			}
 			Some(Pipe::CompRRect)
 		}
@@ -576,7 +576,7 @@ impl Canvas {
 	) -> Option<(u32, u32, Option<Rect>, Rect)> {
 		let mut first = NONE;
 		let mut second = NONE;
-		let mut frac: Option<Rect> = None;
+		let mut frac: Option<(Rect, u32)> = None;
 		let mut trimmed = bounds;
 		let aligned = surf.near_pixel_aligned(bounds);
 		while clip != NONE {
@@ -594,21 +594,23 @@ impl Canvas {
 					if rect.outset(-reach).contains_rect(&trimmed) {
 						// Completely inside the flat interior of this square clip.
 					} else if allow_extra && frac.is_none() && first == NONE {
-						frac = Some(rect);
+						frac = Some((rect, clip));
 					} else if allow_extra && frac.is_none() && second == NONE {
 						second = clip;
 					} else {
 						return None;
 					}
 				}
-			} else if first == NONE && frac.is_none() {
-				first = clip;
-			} else if allow_extra && second == NONE {
-				if first == NONE {
-					// Move existing fractional clip into rounded slot is not needed here;
-					// fall back when mixing fractional square + rounded clip.
-					return None;
+			} else if first == NONE {
+				if let Some((_, frac_clip)) = frac.take() {
+					// Promote the previously seen fractional square clip into the
+					// second clip slot so both clip orders narrow cleanly.
+					first = clip;
+					second = frac_clip;
+				} else {
+					first = clip;
 				}
+			} else if allow_extra && second == NONE {
 				second = clip;
 			} else {
 				return None;
@@ -619,7 +621,7 @@ impl Canvas {
 			}
 			clip = parent;
 		}
-		(!trimmed.is_empty()).then_some((first, second, frac, trimmed))
+		(!trimmed.is_empty()).then_some((first, second, frac.map(|(r, _)| r), trimmed))
 	}
 
 	/// Whether `c`'s mask steps: two neighboring stops share an offset, or it
@@ -926,14 +928,10 @@ impl Canvas {
 				transform.matrix2,
 				surf.scale,
 			);
-			let prepared_scale = self
-				.caches
-				.path_atlas_prepared
-				.map_or(0.0, |(_, sc, _, _)| f32::from_bits(sc));
 			let (lookup, mask_scale) = match sh.atlas.lookup_path(key) {
 				crate::atlas::PathLookup::Absent => {
 					let mut found = (crate::atlas::PathLookup::Absent, surf.scale);
-					for alt in [surf.glyph_scale, self.frame.device_scale, prepared_scale] {
+					for alt in [surf.glyph_scale, self.caches.last_path_scale] {
 						if alt > 0.0
 							&& (alt - surf.scale).abs() > 1e-4
 							&& (0.5..=2.0).contains(&(surf.scale / alt))
@@ -975,34 +973,17 @@ impl Canvas {
 						(slot.w - 1) as f32,
 						(slot.h - 1) as f32,
 					];
-					let (kept, _) = kept_clips(&surf.clips, &Span::of(&quad));
-					let pathless = clips_pathless(&surf.clips, kept);
-					if paint == NONE && pathless {
-						let mut p = prim(kind::PATH);
-						p.quad = quad;
-						p.color = if surf.alpha < 1.0 {
-							faded(color, surf.alpha)
-						} else {
-							color
-						};
-						p.clip = clip_index(&surf.clips, kept);
-						p.p0 = [slot.page as f32, 0.0, 0.0, 0.0];
-						p.p1 = uv;
-						surf.touch(quad);
-						let idx = self.bufs.prim_count as u32;
-						self.bufs.push_instance(p);
-						surf.add_draw(Pipe::PathAtlas, Tex::Dummy, idx..idx + 1, quad);
-						return;
-					}
-					let inverse = transform.inverse();
 					let mut p = prim(kind::PATH_ATLAS);
 					p.quad = quad;
 					p.paint = paint;
 					p.color = color;
 					p.r0 = uv;
 					p.r1 = [slot.page as f32, 0.0, 0.0, 0.0];
-					p.p0 = inverse.matrix2.to_cols_array();
-					p.p1 = [inverse.translation.x, inverse.translation.y, 0.0, 0.0];
+					if paint != NONE {
+						let inverse = transform.inverse();
+						p.p0 = inverse.matrix2.to_cols_array();
+						p.p1 = [inverse.translation.x, inverse.translation.y, 0.0, 0.0];
+					}
 					self.push_prim(surf, p, Tex::Dummy);
 					return;
 				},

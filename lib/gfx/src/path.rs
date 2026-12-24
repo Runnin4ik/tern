@@ -310,6 +310,13 @@ pub fn rasterize_path_mask(
 	if bounds.width() <= 1e-4 || bounds.height() <= 1e-4 {
 		return PathRaster::Empty;
 	}
+	if bounds.width() > max_dim as f32
+		|| bounds.height() > max_dim as f32
+		|| left.abs() > 1e7
+		|| top.abs() > 1e7
+	{
+		return PathRaster::Skip;
+	}
 	let ox = left.floor() as i32;
 	let oy = top.floor() as i32;
 	let x1 = right.ceil() as i32;

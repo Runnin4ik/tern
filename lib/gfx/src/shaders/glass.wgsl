@@ -14,6 +14,8 @@
 //   v3 = the region's texels in the atlas [x0, y0, x1, y1]
 //   v4 = [f, cap, 0, 0]: the blur's downsampling factor, the face's highest
 //        luminance (1: none)
+//   v7 = [x0, y0, x1, y1]: guaranteed-interior rect (local px) at least
+//        `max(band, 16.0)` inside the boundary, inverted when disabled
 
 const GLASS_LUMA = vec3f(0.2126, 0.7152, 0.0722);
 
@@ -53,6 +55,11 @@ fn filter_main(q: vec2i, pos: vec4f) -> vec4f {
 	let device = pos.xy;
 	let local = spatial_local(device);
 	if local.z <= 1e-6 {
+		// Frosted glass binds a downsampled `src` whose coordinates differ from
+		// full-res `device`; use `glass_wide` which scales by `fp.v[4].x`.
+		if fp.v[0].x == 0.0 && fp.v[0].y == 0.0 {
+			return glass_wide(device);
+		}
 		return glass_sharp(device);
 	}
 	let inside_flat = all(local.xy >= fp.v[7].xy) && all(local.xy <= fp.v[7].zw);

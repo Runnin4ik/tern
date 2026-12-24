@@ -647,22 +647,28 @@ impl Atlas {
 		let max_dim = self.mono.edge.saturating_sub(3).min(128);
 		let r = match rasterize(max_dim) {
 			PathRaster::Skip => {
-				self.paths.insert(key, PathLookup::Absent);
+				if self.paths.len() < 4096 {
+					self.paths.insert(key, PathLookup::Absent);
+				}
 				return PathLookup::Absent;
 			},
 			PathRaster::Empty => {
-				self.paths.insert(key, PathLookup::Empty);
+				if self.paths.len() < 4096 {
+					self.paths.insert(key, PathLookup::Empty);
+				}
 				return PathLookup::Empty;
 			},
 			PathRaster::Raster(r) => r,
 		};
 		if r.w == 0 || r.h == 0 || r.w >= self.mono.edge || r.h >= self.mono.edge {
-			self.paths.insert(key, PathLookup::Absent);
+			if self.paths.len() < 4096 {
+				self.paths.insert(key, PathLookup::Absent);
+			}
 			return PathLookup::Absent;
 		}
-		let layers = self.mono.pages.len();
+		let extent = (self.mono.pages.len(), self.mono.rows);
 		let placed = self.mono.alloc(gpu, r.w, r.h, frame);
-		if self.mono.pages.len() != layers {
+		if (self.mono.pages.len(), self.mono.rows) != extent {
 			self.textures += 1;
 		}
 		let Some((page, x, y, evicted)) = placed else {
@@ -679,7 +685,9 @@ impl Atlas {
 			self
 				.glyphs
 				.retain(|_, s| s.is_none_or(|s| s.format.rgba() || s.page != p));
-			self.paths.retain(|_, e| !matches!(e, PathLookup::Placed(s) if s.page == p));
+			self
+				.paths
+				.retain(|_, e| matches!(e, PathLookup::Placed(s) if s.page != p));
 			self.epoch += 1;
 		}
 		let slot = PathSlot { page, x, y, w: r.w, h: r.h, ox: r.ox, oy: r.oy };
@@ -899,7 +907,9 @@ impl Atlas {
 				.glyphs
 				.retain(|_, s| s.is_none_or(|s| s.format.rgba() != rgba || s.page != p));
 			if !rgba {
-				self.paths.retain(|_, e| !matches!(e, PathLookup::Placed(s) if s.page == p));
+				self
+					.paths
+					.retain(|_, e| matches!(e, PathLookup::Placed(s) if s.page != p));
 			}
 			self.epoch += 1;
 		}
