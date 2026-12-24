@@ -926,18 +926,33 @@ impl Canvas {
 				transform.matrix2,
 				surf.scale,
 			);
+			let prepared_scale = self
+				.caches
+				.path_atlas_prepared
+				.map_or(0.0, |(_, sc, _, _)| f32::from_bits(sc));
 			let (lookup, mask_scale) = match sh.atlas.lookup_path(key) {
-				crate::atlas::PathLookup::Absent
-					if (surf.scale - surf.glyph_scale).abs() > 1e-4 && surf.glyph_scale > 0.0 =>
-				{
-					let key_dev = crate::path::path_atlas_key(
-						path,
-						rule,
-						stroke,
-						transform.matrix2,
-						surf.glyph_scale,
-					);
-					(sh.atlas.lookup_path(key_dev), surf.glyph_scale)
+				crate::atlas::PathLookup::Absent => {
+					let mut found = (crate::atlas::PathLookup::Absent, surf.scale);
+					for alt in [surf.glyph_scale, self.frame.device_scale, prepared_scale] {
+						if alt > 0.0
+							&& (alt - surf.scale).abs() > 1e-4
+							&& (0.5..=2.0).contains(&(surf.scale / alt))
+						{
+							let alt_key = crate::path::path_atlas_key(
+								path,
+								rule,
+								stroke,
+								transform.matrix2,
+								alt,
+							);
+							let hit = sh.atlas.lookup_path(alt_key);
+							if !matches!(hit, crate::atlas::PathLookup::Absent) {
+								found = (hit, alt);
+								break;
+							}
+						}
+					}
+					found
 				},
 				other => (other, surf.scale),
 			};
@@ -1542,7 +1557,17 @@ impl Canvas {
 			if shape.is_empty() {
 				return;
 			}
-			(shape, box_radii.spread(s.spread), shape.outset(3.0 * sigma + 1.0 / scale))
+			let a = s.color.a() * surf.alpha;
+			let reach = if a <= 0.05 {
+				2.05
+			} else if a <= 0.15 {
+				2.35
+			} else if a <= 0.35 {
+				2.65
+			} else {
+				3.0
+			};
+			(shape, box_radii.spread(s.spread), shape.outset(reach * sigma + 1.0 / scale))
 		};
 		if !quad.intersects(&surf.visible()) {
 			return;

@@ -20,6 +20,7 @@ impl Canvas {
 		mut view: View,
 	) {
 		let View { px: [w, h], scale, device: device_scale, clear, clip, window, drawable } = view;
+		self.frame.device_scale = device_scale;
 		let key = view_key(&view);
 		self.replay.reset();
 		self.leaves.begin(me.is_some() && drawable.is_none());

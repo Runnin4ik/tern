@@ -631,6 +631,9 @@ pub struct FrameState {
 	pub(crate) frame_target: Option<Target>,
 	/// Extent, scale and clear color of the last plan, for damage tracking.
 	frame_key:               [u32; 4],
+	/// Device density of the current plan (what [`Canvas::prepare_paths`]
+	/// rasterized at when no fragment scale overrides it).
+	pub(crate) device_scale: f32,
 	/// Size class of the frame target; available to planning before it is
 	/// allocated.
 	pub(crate) frame_dims:   [u32; 2],
@@ -795,7 +798,7 @@ pub struct LayerCaches {
 	pub(crate) path_memo:        crate::path::PathMemo,
 	/// Last recording whose solid smooth paths were prepared into the mono atlas:
 	/// `(scene_stamp, scale_bits, atlas_epoch, pages)`.
-	path_atlas_prepared:         Option<(u64, u32, u64, PageSet)>,
+	pub(crate) path_atlas_prepared: Option<(u64, u32, u64, PageSet)>,
 	pub(crate) cache:            HashMap<u64, CacheEntry>,
 	/// Cached backdrop-filter results by input key.
 	pub(crate) backdrops:        HashMap<u64, BackdropEntry>,
@@ -1098,6 +1101,7 @@ impl Canvas {
 			frame:    FrameState {
 				frame_target: None,
 				frame_key:    [0; 4],
+				device_scale: 1.0,
 				frame_dims:   [0; 2],
 				drawable:     None,
 				frame_at:     [0; 2],

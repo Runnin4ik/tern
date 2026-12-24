@@ -594,6 +594,8 @@ pub struct Pipelines {
 	pub(crate) base:          Raster,
 	/// [`Raster::filter`] of `base` narrowed to 1:1 backdrop extraction.
 	pub(crate) extract_1x:    gpu::Pipeline,
+	/// [`Raster::filter`] of `base` narrowed to 2:1 box-filtered backdrop extraction.
+	pub(crate) extract_2x:    gpu::Pipeline,
 	/// Multisampled pipelines for [`Op::Pass`]es while MSAA is on.
 	msaa:                     Option<Raster>,
 	/// Pipelines drawing a window frame's root canvas straight into a
@@ -1390,6 +1392,21 @@ impl Pipelines {
 			}
 			.desc(),
 		);
+		let extract_2x = device.pipeline(
+			&Spec {
+				label:    "stencil extract 2x",
+				layout:   &filter_layout,
+				module:   &filter_module,
+				vs:       "vs_full",
+				fs:       "fs_extract_2x",
+				format:   TARGET_FORMAT,
+				blend:    None,
+				topology: Topology::Triangles,
+				samples:  1,
+				pathless: false,
+			}
+			.desc(),
+		);
 		#[cfg_attr(not(target_os = "ios"), expect(unused_mut, reason = "iOS adds its drawables"))]
 		let mut pipes = Self {
 			main_layout,
@@ -1398,6 +1415,7 @@ impl Pipelines {
 			filter_module,
 			base,
 			extract_1x,
+			extract_2x,
 			msaa: None,
 			drawables: Vec::new(),
 			blit: HashMap::default(),
