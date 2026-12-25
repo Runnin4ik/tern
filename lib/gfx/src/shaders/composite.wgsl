@@ -482,7 +482,7 @@ fn fs_comp_rrect(in: CompRRectOut) -> @location(0) vec4f {
 	);
 	var r_cov = edge_cov(r_sd * in.params.z);
 	if in.shape2.z >= 0.0 {
-		r_cov *= edge_cov(rrect_sd(in.local_clip.zw, in.shape2, in.sr0_2, in.sr1_2, in.params.w) * in.params.z);
+		r_cov = min(r_cov, edge_cov(rrect_sd(in.local_clip.zw, in.shape2, in.sr0_2, in.sr1_2, in.params.w) * in.params.z));
 	}
 	return textureSampleLevel(tex, lin, in.uv, 0.0) * (in.params.x * src_cov * r_cov);
 }

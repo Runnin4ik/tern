@@ -112,11 +112,12 @@ use web_time::Instant;
 #[cfg(windows)]
 use crate::damage::mix;
 use crate::{
-	Gpu, Rect, RenderOptions, Edges, FillRule,
+	Gpu, Rect, RenderOptions,
 	atlas::{Atlas, GlyphPass, PageSet},
 	gpu::{self, Bind, BufferUses, Load, PassDesc, TextureCopy, TextureDesc, Uses},
 	gpu_types::{Comp, FParams, Globals, Prim, fmode},
 	memory::{CanvasMemory, FragmentMemory},
+	path::{PathAtlasQueue, PathMemo, TileCache, rasterize_path_mask},
 	renderer::{
 		BackdropAtlas, BackdropEntry, CacheEntry, Draw, Op, Pipe, Raster, SLOT, Shared, SharedRef,
 		TARGET_FORMAT, Target, Tex, create_sense_target, create_target, shared_mut,
@@ -788,15 +789,12 @@ pub struct TargetPool {
 pub struct LayerCaches {
 	/// Path tile bins of recent plans, reused by paths drawn again, and the
 	/// scratch preparing new ones.
-	pub(crate) path_tiles:       crate::path::TileCache,
+	pub(crate) path_tiles:       TileCache,
 	/// Two-row headers for the path placements prepared in the shared store.
-	pub(crate) path_memo:        crate::path::PathMemo,
-	/// Last recording whose solid smooth paths were prepared into the mono atlas:
-	/// `(scene_stamp, scale_bits, atlas_epoch, pages)`.
-	pub(crate) path_atlas_prepared: Option<(u64, u32, u64, PageSet)>,
-	/// Last scale passed to [`Canvas::prepare_paths`] (kept even if page
-	/// eviction cleared `path_atlas_prepared`).
-	pub(crate) last_path_scale:  f32,
+	pub(crate) path_memo:        PathMemo,
+	/// Two-frame visible admission queue for small smooth paths entering the
+	/// mono glyph atlas.
+	pub(crate) path_atlas:       PathAtlasQueue,
 	pub(crate) cache:            HashMap<u64, CacheEntry>,
 	/// Cached backdrop-filter results by input key.
 	pub(crate) backdrops:        HashMap<u64, BackdropEntry>,
@@ -1155,10 +1153,9 @@ impl Canvas {
 				sense:        None,
 			},
 			caches:   LayerCaches {
-				path_tiles:       crate::path::TileCache::default(),
-				path_memo:        crate::path::PathMemo::default(),
-				path_atlas_prepared: None,
-				last_path_scale:  0.0,
+				path_tiles:       TileCache::default(),
+				path_memo:        PathMemo::default(),
+				path_atlas:       PathAtlasQueue::default(),
 				cache:            HashMap::default(),
 				backdrops:        HashMap::default(),
 				backdrop_atlases: HashMap::default(),
@@ -1207,51 +1204,29 @@ impl Canvas {
 		if !self.compact {
 			return;
 		}
-		self.caches.last_path_scale = scale;
-		let stamp = scene.stamp();
-		let scale_bits = scale.to_bits();
-		let start_epoch = sh.atlas.epoch();
-		if let Some((s, sc, ep, pages)) = self.caches.path_atlas_prepared
-			&& s == stamp
-			&& sc == scale_bits
-			&& ep == start_epoch
-		{
-			sh.atlas.touch(pages, sh.frame);
-			return;
-		}
 		let frame = sh.frame;
-		let mut pages: Option<PageSet> = Some(0);
-		for (owner, cmd) in scene.path_commands() {
-			let (path, rule, stroke, transform) = match cmd {
-				Cmd::FillPath { path, rule, edges: Edges::Smooth, .. } => {
-					let (path, transform) = owner.data.path(*path);
-					(path, *rule, None, *transform)
-				},
-				Cmd::StrokePath { path, stroke, edges: Edges::Smooth, .. } => {
-					let (path, transform) = owner.data.path(*path);
-					(path, FillRule::NonZero, Some(owner.data.stroke(*stroke)), *transform)
-				},
-				_ => continue,
-			};
-			let key = crate::path::path_atlas_key(path, rule, stroke, transform.matrix2, scale);
-			match sh.atlas.get_path(
+		let (used_pages, pending) = self.caches.path_atlas.begin_prepass(frame);
+		if used_pages != 0 {
+			sh.atlas.touch(used_pages, frame);
+		}
+		for req in pending {
+			sh.atlas.get_path(
 				gpu,
-				key,
+				req.key,
 				|max| {
-					crate::path::rasterize_path_mask(path, rule, stroke, transform.matrix2, scale, max)
+					rasterize_path_mask(
+						&req.path,
+						req.rule,
+						req.stroke.as_ref(),
+						req.linear,
+						req.scale,
+						req.phase,
+						max,
+					)
 				},
 				frame,
-			) {
-				crate::atlas::PathLookup::Placed(slot) => {
-					pages = pages.zip(slot.page_set()).map(|(a, b)| a | b);
-				},
-				crate::atlas::PathLookup::Empty | crate::atlas::PathLookup::Absent => {},
-			}
+			);
 		}
-		self.caches.path_atlas_prepared =
-			(sh.atlas.epoch() == start_epoch).then_some(pages).flatten().map(|p| {
-				(stamp, scale_bits, start_epoch, p)
-			});
 	}
 
 	/// Places the glyphs of `recording` in serial atlas order. When the same

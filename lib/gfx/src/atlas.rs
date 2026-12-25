@@ -25,7 +25,7 @@ const PAGE: u32 = 2048;
 /// hold a whole page (16 MiB of RGBA).
 const FIRST_ROWS: u32 = 256;
 /// Pages in the A8 atlas.
-const MONO_PAGES: u32 = 8;
+const MONO_PAGES: u32 = 4;
 /// Pages in the RGBA atlas: on Windows it also holds `ClearType` text
 /// (`GlyphFormat::Lcd`), four bytes a texel.
 const COLOR_PAGES: u32 = if cfg!(windows) { 4 } else { 2 };
@@ -630,7 +630,8 @@ impl Atlas {
 	}
 
 	/// Looks up or rasterizes a small monochrome path into the A8 atlas.
-	/// Returns [`PathLookup::Absent`] when the path should fall back to GPU path coverage.
+	/// Returns [`PathLookup::Absent`] when the path should fall back to GPU path
+	/// coverage.
 	pub fn get_path(
 		&mut self,
 		gpu: &Gpu,
@@ -672,7 +673,8 @@ impl Atlas {
 			self.textures += 1;
 		}
 		let Some((page, x, y, evicted)) = placed else {
-			// Fall back to GPU path coverage without perturbing glyph overflow backoff.
+			// Fall back to GPU path coverage without perturbing glyph overflow
+			// backoff.
 			return PathLookup::Absent;
 		};
 		gpu.device.write_texture(

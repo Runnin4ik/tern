@@ -594,7 +594,8 @@ pub struct Pipelines {
 	pub(crate) base:          Raster,
 	/// [`Raster::filter`] of `base` narrowed to 1:1 backdrop extraction.
 	pub(crate) extract_1x:    gpu::Pipeline,
-	/// [`Raster::filter`] of `base` narrowed to 2:1 box-filtered backdrop extraction.
+	/// [`Raster::filter`] of `base` narrowed to 2:1 box-filtered backdrop
+	/// extraction.
 	pub(crate) extract_2x:    gpu::Pipeline,
 	/// Multisampled pipelines for [`Op::Pass`]es while MSAA is on.
 	msaa:                     Option<Raster>,

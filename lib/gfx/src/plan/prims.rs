@@ -3,7 +3,10 @@
 use super::*;
 use crate::{
 	AlphaInterpolation, Edges, FillRule, Gradient, GradientColorSpace, GradientGeometry, Path,
-	PreparedStroke, renderer::HARD_EDGE,
+	PreparedStroke,
+	atlas::PathLookup,
+	path::{path_atlas_key, path_shape_key, quantize_path_translation},
+	renderer::HARD_EDGE,
 };
 
 #[cfg(test)]
@@ -911,68 +914,47 @@ impl Canvas {
 		if paint == NONE && color.0[3] <= 0.0 {
 			return;
 		}
-		if self.compact
+		let atlas_candidate = if self.compact
 			&& coverage.1 == Edges::Smooth
 			&& surf.single_sample
 			&& transform.translation.is_finite()
 		{
-			let rule = if stroke.is_some() {
-				FillRule::NonZero
-			} else {
-				coverage.0
-			};
-			let key = crate::path::path_atlas_key(
-				path,
-				rule,
-				stroke,
-				transform.matrix2,
-				surf.scale,
-			);
-			let (lookup, mask_scale) = match sh.atlas.lookup_path(key) {
-				crate::atlas::PathLookup::Absent => {
-					let mut found = (crate::atlas::PathLookup::Absent, surf.scale);
-					for alt in [surf.glyph_scale, self.caches.last_path_scale] {
-						if alt > 0.0
-							&& (alt - surf.scale).abs() > 1e-4
-							&& (0.5..=2.0).contains(&(surf.scale / alt))
-						{
-							let alt_key = crate::path::path_atlas_key(
-								path,
-								rule,
-								stroke,
-								transform.matrix2,
-								alt,
-							);
-							let hit = sh.atlas.lookup_path(alt_key);
-							if !matches!(hit, crate::atlas::PathLookup::Absent) {
-								found = (hit, alt);
-								break;
-							}
-						}
-					}
-					found
+			quantize_path_translation(transform.translation, surf.origin, surf.scale).map(
+				|([ix, iy], phase)| {
+					let rule = if stroke.is_some() {
+						FillRule::NonZero
+					} else {
+						coverage.0
+					};
+					let shape = path_shape_key(path, rule, stroke, transform.matrix2, surf.scale);
+					let key = path_atlas_key(shape, phase);
+					(ix, iy, phase, rule, shape, key)
 				},
-				other => (other, surf.scale),
-			};
-			match lookup {
-				crate::atlas::PathLookup::Empty => return,
-				crate::atlas::PathLookup::Placed(slot) => {
-					let inv_scale = 1.0 / mask_scale;
+			)
+		} else {
+			None
+		};
+		if let Some((ix, iy, _, _, shape, key)) = atlas_candidate {
+			match sh.atlas.lookup_path(key) {
+				PathLookup::Empty => return,
+				PathLookup::Placed(slot) => {
+					let cw = (slot.w - 2) as f32;
+					let ch = (slot.h - 2) as f32;
+					let inv_scale = 1.0 / surf.scale;
 					let quad = Rect::new(
-						transform.translation.x + (slot.ox as f32 - 0.5) * inv_scale,
-						transform.translation.y + (slot.oy as f32 - 0.5) * inv_scale,
-						(slot.w - 1) as f32 * inv_scale,
-						(slot.h - 1) as f32 * inv_scale,
+						(ix + slot.ox) as f32 * inv_scale + surf.origin.x,
+						(iy + slot.oy) as f32 * inv_scale + surf.origin.y,
+						cw * inv_scale,
+						ch * inv_scale,
 					);
 					if !quad.intersects(&surf.visible()) {
 						return;
 					}
-					let uv = [
-						slot.x as f32 + 0.5,
-						slot.y as f32 + 0.5,
-						(slot.w - 1) as f32,
-						(slot.h - 1) as f32,
-					];
+					self
+						.caches
+						.path_atlas
+						.note_hit(shape, slot.page_set(), sh.frame);
+					let uv = [slot.x as f32 + 1.0, slot.y as f32 + 1.0, cw, ch];
 					let mut p = prim(kind::PATH_ATLAS);
 					p.quad = quad;
 					p.paint = paint;
@@ -987,12 +969,27 @@ impl Canvas {
 					self.push_prim(surf, p, Tex::Dummy);
 					return;
 				},
-				crate::atlas::PathLookup::Absent => {},
+				PathLookup::Absent => {},
 			}
 		}
 		let Some((bounds, base)) = self.push_path(surf, path, coverage, stroke, transform) else {
 			return;
 		};
+		if let Some((_, _, phase, rule, _, key)) = atlas_candidate
+			&& bounds.w * surf.scale <= 128.0
+			&& bounds.h * surf.scale <= 128.0
+		{
+			self.caches.path_atlas.note_visible_miss(
+				key,
+				path,
+				rule,
+				stroke,
+				transform.matrix2,
+				surf.scale,
+				phase,
+				sh.frame,
+			);
+		}
 		let inverse = transform.inverse();
 		let mut p = prim(kind::PATH);
 		p.quad = bounds;

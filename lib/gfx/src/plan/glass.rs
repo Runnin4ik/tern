@@ -61,10 +61,11 @@ impl Canvas {
 			None => {
 				let r = radii.clamped(&shape);
 				let radius = corner(&shape, &radii);
-				// `16.0` mirrors the rim-bead cutoff in `glass.wgsl`. For a circular
-				// corner of radius `R`, a point inset by `d` along both axes is at
-				// distance `(sqrt(2) - 1) * R + sqrt(2) * (d - R)` -> safe inset
-				// `(1 - 1/sqrt(2)) * R + reach / sqrt(2) ≈ 0.293 * R + 0.708 * reach`.
+				// `16.0` mirrors the rim-bead cutoff in `glass.wgsl`. For a
+				// circular corner of radius `R`, a point inset by `d` along both
+				// axes is at distance `(sqrt(2) - 1) * R + sqrt(2) * (d - R)` ->
+				// safe inset `(1 - 1/sqrt(2)) * R + reach / sqrt(2) ≈ 0.293 * R +
+				// 0.708 * reach`.
 				let reach = Glass::band(radius).max(16.0);
 				let max_r = [r.tl, r.tr, r.br, r.bl]
 					.into_iter()
@@ -77,9 +78,9 @@ impl Canvas {
 					[1.0, 1.0, -1.0, -1.0]
 				};
 				GlassShape {
-					row:    self.push_rrect_shape(shape, r),
+					row: self.push_rrect_shape(shape, r),
 					radius,
-					short:  shape.w.min(shape.h),
+					short: shape.w.min(shape.h),
 					inner,
 				}
 			},
@@ -103,7 +104,10 @@ impl Canvas {
 		release: bool,
 		tight: bool,
 	) -> Tex {
-		let faces: Vec<_> = slots.iter().map(|slot| glass.face(slot.shape.short)).collect();
+		let faces: Vec<_> = slots
+			.iter()
+			.map(|slot| glass.face(slot.shape.short))
+			.collect();
 		let frosted = faces.iter().all(|f| f.tone[0] == 0.0 && f.tone[1] == 0.0);
 		let sigma = glass.sigma() * scale;
 		let (src_use, ext_use, folded) = if release && frosted {

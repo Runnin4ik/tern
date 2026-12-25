@@ -159,8 +159,8 @@ pub struct Comp {
 	pub sr1:    [f32; 4],
 	/// Mask geometry (local): linear `x0 y0 x1 y1` or radial `cx cy rx ry`.
 	/// When `params[3] == 0.0` (unmasked narrow layer composites):
-	/// - `Pipe::CompEdgeBlit`: optional fractional square clip `[cx, cy, hx, hy]`
-	///   in local px (`hx < 0.0` when absent).
+	/// - `Pipe::CompEdgeBlit`: optional fractional square clip `[cx, cy, hx,
+	///   hy]` in local px (`hx < 0.0` when absent).
 	/// - `Pipe::CompRRect` (with `params[2] != NONE`): `mask[0]` carries the
 	///   bitcast `u32` data index of an optional second rounded clip (`NONE` if
 	///   absent).
